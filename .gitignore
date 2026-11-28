@@ -1,0 +1,48 @@
+# Go build outputs
+/bin/
+/build/
+/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+*.a
+*.o
+*.test
+*.out
+
+# Test and coverage artifacts
+/coverage/
+/coverage.*
+/profile.out
+/test-results/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+!.env.template
+*.local
+*.local.*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Logs, temporary files, and databases
+*.log
+*.tmp
+*.swp
+*.swo
+*.sqlite
+*.sqlite3
+*.db
+
+# IDE and editor state
+.idea/
+.vscode/
+*.iml
+
+# OS metadata
+.DS_Store
+Thumbs.db
