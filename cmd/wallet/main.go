@@ -46,7 +46,6 @@ func main() {
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("server shutdown error", "error", err)
-		os.Exit(1)
 	}
 	logger.Info("wallet service stopped gracefully")
 }
