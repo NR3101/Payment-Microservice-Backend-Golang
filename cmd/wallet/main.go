@@ -15,6 +15,7 @@ import (
 	"github.com/NR3101/payments/internal/platform/httpx"
 	"github.com/NR3101/payments/internal/platform/logging"
 	"github.com/NR3101/payments/internal/platform/postgres"
+	"github.com/NR3101/payments/internal/wallet"
 )
 
 var version = "dev"
@@ -45,6 +46,8 @@ func main() {
 	logger.Info("connected to postgres", "max_conns", pool.Config().MaxConns)
 
 	mux := http.NewServeMux()
+
+	// Health and readiness endpoints
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, r, http.StatusOK, map[string]string{"status": "ok"})
 	})
@@ -58,6 +61,13 @@ func main() {
 		}
 		httpx.WriteJSON(w, r, http.StatusOK, map[string]string{"status": "ready"})
 	})
+
+	// Wallet service setup
+	svc := wallet.NewService(wallet.NewStore(pool))
+	wallet.NewHandler(svc).Register(mux)
+
+	// Catch-all handler for unmatched routes
+	mux.HandleFunc("/", httpx.NotFound)
 
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
