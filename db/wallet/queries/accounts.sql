@@ -25,3 +25,10 @@ ORDER BY created_at;
 SELECT *
 FROM account_balances
 WHERE account_id = $1;
+
+-- name: LockAccount :one
+-- This query locks the account row for update to prevent concurrent modifications.
+SELECT id
+FROM accounts
+WHERE id = $1
+    FOR UPDATE;

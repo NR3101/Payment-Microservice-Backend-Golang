@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/NR3101/payments/internal/platform/postgres"
 	"github.com/NR3101/payments/internal/wallet/walletdb"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 type Posting struct {
@@ -25,22 +27,32 @@ type Transaction struct {
 	Entries []Entry `json:"entries"`
 }
 
-// Helper function to execute a function within a database transaction. It begins a transaction, executes the provided function, and commits or rolls back the transaction based on the outcome of the function.
+// inTx executes the provided function within a database transaction. It begins a transaction, executes the function, and commits or rolls back the transaction based on the outcome of the function. If a transaction collides with another, it retries the operation up to a maximum number of attempts defined by MaxAttempts. If the context is canceled, it returns the last encountered error.
 func (s *Store) inTx(ctx context.Context, fn func(q *walletdb.Queries) error) error {
-	tx, err := s.pool.Begin(ctx)
+	return postgres.Retry(ctx, func() error {
+		return s.tryTx(ctx, fn)
+	})
+}
+
+// tryTx is a helper function to execute a function within a database transaction. It begins a transaction, executes the provided function, and commits or rolls back the transaction based on the outcome of the function.
+func (s *Store) tryTx(ctx context.Context, fn func(q *walletdb.Queries) error) error {
+	//tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+
+	// We use ReadCommitted isolation level: very statement sees all the works that were committed before it began even work we just waited for. This is enough for our use case, and it avoids the serialization failures that can happen with Serializable isolation level.
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return fmt.Errorf("transaction begin: %w", err)
+		return fmt.Errorf("begin: %w", err)
 	}
 
 	defer tx.Rollback(ctx)
 
 	if err := fn(s.q.WithTx(tx)); err != nil {
-		return fmt.Errorf("transaction function: %w", err)
+		return err
 	}
 
 	// Deferred constraints like our balance check are only checked at commit time.
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("transaction commit: %w", err)
+		return fmt.Errorf("commit: %w", err)
 	}
 
 	return nil
@@ -50,33 +62,37 @@ func (s *Store) inTx(ctx context.Context, fn func(q *walletdb.Queries) error) er
 func (s *Store) PostTransaction(ctx context.Context, nt NewTransaction) (Transaction, error) {
 	var posted Transaction
 	err := s.inTx(ctx, func(q *walletdb.Queries) error {
-		journal, err := q.CreateTransaction(ctx, nt.Description)
-		if err != nil {
-			return fmt.Errorf("failed to create transaction: %w", err)
-		}
-
-		posted.Transaction = journal
-
-		for _, p := range nt.Postings {
-			entry, err := q.CreateEntry(ctx, walletdb.CreateEntryParams{
-				TransactionID: journal.ID,
-				AccountID:     p.AccountID,
-				Direction:     p.Direction,
-				Amount:        p.Amount,
-				Currency:      p.Currency,
-			})
-			if err != nil {
-				return fmt.Errorf("failed to create entry for account %s: %w", p.AccountID, err)
-			}
-			posted.Entries = append(posted.Entries, entry)
-		}
-
-		return nil
+		var err error
+		posted, err = insertTransaction(ctx, q, nt)
+		return err
 	})
 
 	if err != nil {
 		return Transaction{}, fmt.Errorf("failed to post transaction: %w", err)
 	}
 
+	return posted, nil
+}
+
+// insertTransaction inserts a new transaction and its associated entries into the database. It creates a transaction record with the provided description and then iterates over the postings to create corresponding entry records. The function returns the posted transaction with its entries or an error if any part of the insertion fails.
+func insertTransaction(ctx context.Context, q *walletdb.Queries, nt NewTransaction) (Transaction, error) {
+	journal, err := q.CreateTransaction(ctx, nt.Description)
+	if err != nil {
+		return Transaction{}, fmt.Errorf("insert transaction: %w", err)
+	}
+	posted := Transaction{Transaction: journal}
+	for _, p := range nt.Postings {
+		entry, err := q.CreateEntry(ctx, walletdb.CreateEntryParams{
+			TransactionID: journal.ID,
+			AccountID:     p.AccountID,
+			Direction:     p.Direction,
+			Amount:        p.Amount,
+			Currency:      p.Currency,
+		})
+		if err != nil {
+			return Transaction{}, fmt.Errorf("insert entry: %w", err)
+		}
+		posted.Entries = append(posted.Entries, entry)
+	}
 	return posted, nil
 }

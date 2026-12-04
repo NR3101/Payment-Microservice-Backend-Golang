@@ -38,3 +38,21 @@ func (v *ValidationError) Error() string {
 	fields := slices.Sorted(maps.Keys(v.Fields))
 	return "invalid input: " + strings.Join(fields, ", ")
 }
+
+// RuleError represents an error that occurs when a specific business rule is violated. It contains a code and a message describing the rule violation. This struct is used to provide detailed information about rule-related errors to clients.
+type RuleError struct {
+	Code    string
+	Message string
+}
+
+func NewRule(code, message string) *RuleError {
+	return &RuleError{
+		Code:    code,
+		Message: message,
+	}
+}
+
+// Error implements the error interface for RuleError. It returns the error message associated with the rule violation, allowing it to be used as a standard error type in Go.
+func (e *RuleError) Error() string {
+	return e.Message
+}

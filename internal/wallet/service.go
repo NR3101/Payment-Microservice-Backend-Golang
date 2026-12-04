@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"time"
 
 	"github.com/NR3101/payments/internal/platform/apperr"
 	"github.com/google/uuid"
@@ -14,7 +15,7 @@ import (
 
 const SettlementAccount = "settlement"
 
-// MaxAmount 1 million dollars in cents, to avoid overflow in int64 when summing up transactions.
+// MaxAmount caps the maximum amount that can be deposited or transferred in a single transaction in minor currency units (e.g. cents for USD).
 const MaxAmount = 100_000_000
 
 var ErrWalletNotFound = fmt.Errorf("wallet %w", apperr.ErrNotFound)
@@ -100,12 +101,7 @@ func (s *Service) Balance(ctx context.Context, id uuid.UUID) (AccountBalance, er
 // Deposit deposits funds into a wallet. If the wallet is not found or the amount is invalid, it returns an error.
 func (s *Service) Deposit(ctx context.Context, id uuid.UUID, amount Money) (Transaction, error) {
 	var v apperr.ValidationError
-	switch {
-	case amount.Amount <= 0:
-		v.Add("amount", "must be a positive value of minor currency units, like 1050 for $10.50")
-	case amount.Amount > MaxAmount:
-		v.Add("amount", fmt.Sprintf("must be less than %d", MaxAmount))
-	}
+	checkAmount(&v, amount.Amount)
 
 	w, err := s.Wallet(ctx, id)
 	if err != nil {
@@ -131,6 +127,82 @@ func (s *Service) Deposit(ctx context.Context, id uuid.UUID, amount Money) (Tran
 			{AccountID: w.ID, Direction: Credit, Amount: amount.Amount, Currency: amount.Currency},
 		},
 	})
+}
+
+// checkAmount validates the amount to ensure it is positive and does not exceed the maximum allowed amount. It adds validation errors to the provided ValidationError object if the checks fail.
+func checkAmount(v *apperr.ValidationError, amount int64) {
+	if amount <= 0 {
+		v.Add("amount", "must be a positive value of minor currency units, like 1050 for $10.50")
+	}
+	if amount > MaxAmount {
+		v.Add("amount", fmt.Sprintf("must be less than %d", MaxAmount))
+	}
+}
+
+// Transfer represents a transfer of funds between two wallets, including the transaction ID, source and destination wallet IDs, the amount transferred, and the timestamp of the transfer.
+type Transfer struct {
+	TransactionID uuid.UUID
+	From, To      uuid.UUID
+	Amount        Money
+	CreatedAt     time.Time
+}
+
+// Transfer transfers funds from one wallet to another. It validates the source and destination wallets, checks for sufficient funds, and creates a transaction that debits the source wallet and credits the destination wallet. If any validation fails or if there are insufficient funds, it returns an error.
+func (s *Service) Transfer(ctx context.Context, fromID, toID string, amount Money) (Transfer, error) {
+	var v apperr.ValidationError
+	checkAmount(&v, amount.Amount)
+	from, err := s.WalletField(ctx, &v, "from", fromID)
+	if err != nil {
+		return Transfer{}, err
+	}
+	to, err := s.WalletField(ctx, &v, "to", toID)
+	if err != nil {
+		return Transfer{}, err
+	}
+
+	if from.ID != uuid.Nil && to.ID != uuid.Nil {
+		switch {
+		case from.ID == to.ID:
+			v.Add("to", "must be a different wallet")
+		case from.Currency != to.Currency:
+			v.Add("to", fmt.Sprintf("must be a wallet with the same currency: %s", from.Currency))
+		case from.Currency != amount.Currency:
+			v.Add("amount.currency", fmt.Sprintf("must match the wallets' currency: %s", from.Currency))
+		}
+	}
+	if err := v.Err(); err != nil {
+		return Transfer{}, err
+	}
+
+	tx, err := s.store.Transfer(ctx, from.ID, to.ID, amount.Amount, amount.Currency)
+	if err != nil {
+		return Transfer{}, err
+	}
+	return Transfer{
+		TransactionID: tx.ID,
+		From:          from.ID,
+		To:            to.ID,
+		Amount:        amount,
+		CreatedAt:     tx.CreatedAt,
+	}, nil
+}
+
+// WalletField validates a wallet ID provided as a string. It checks if the ID is a valid UUID and if the corresponding wallet exists. If the ID is invalid or the wallet is not found, it adds appropriate validation errors to the provided ValidationError object. It returns the Account object for the wallet if found, or an error if there was an issue during validation or retrieval.
+func (s *Service) WalletField(ctx context.Context, v *apperr.ValidationError, field, id string) (Account, error) {
+	wid, err := uuid.Parse(id)
+	if err != nil {
+		v.Add(field, "must be a valid UUID")
+		return Account{}, nil
+	}
+	w, err := s.Wallet(ctx, wid)
+	if err != nil {
+		if errors.Is(err, ErrWalletNotFound) {
+			v.Add(field, "wallet not found")
+			return Account{}, nil
+		}
+		return Account{}, err
+	}
+	return w, err
 }
 
 const (
