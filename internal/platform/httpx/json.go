@@ -59,11 +59,12 @@ func (e *requestError) Error() string {
 
 // badRequest creates a new requestError with a status code of 400 (Bad Request) and the provided error message. It is used to indicate that the client's request was invalid or malformed.
 func badRequest(msg string) error {
-	return &requestError{
-		status: http.StatusBadRequest,
-		code:   "bad_request",
-		msg:    msg,
-	}
+	return &requestError{http.StatusBadRequest, "bad_request", msg}
+}
+
+// NewError creates a new requestError with the specified HTTP status code, error code, and message. It allows for the creation of custom error responses to be sent to clients based on specific error conditions encountered during request processing.
+func NewError(status int, code, msg string) error {
+	return &requestError{status, code, msg}
 }
 
 // decodeError analyzes the provided error and determines the appropriate response based on the type of error encountered during JSON decoding. It handles various scenarios, such as empty request bodies, malformed JSON, type mismatches, unknown fields, and request body size limits. Depending on the specific error, it returns a corresponding requestError with an appropriate status code and message to inform the client about the issue with their request.

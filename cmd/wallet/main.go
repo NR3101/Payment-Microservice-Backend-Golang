@@ -13,8 +13,10 @@ import (
 
 	"github.com/NR3101/payments/internal/platform/config"
 	"github.com/NR3101/payments/internal/platform/httpx"
+	"github.com/NR3101/payments/internal/platform/idempotency"
 	"github.com/NR3101/payments/internal/platform/logging"
 	"github.com/NR3101/payments/internal/platform/postgres"
+	"github.com/NR3101/payments/internal/platform/redis"
 	"github.com/NR3101/payments/internal/wallet"
 )
 
@@ -45,8 +47,19 @@ func main() {
 	}
 	logger.Info("connected to postgres", "max_conns", pool.Config().MaxConns)
 
-	mux := http.NewServeMux()
+	// Create a new Redis client using the provided Redis URL. If the connection fails, log an error and exit the application.If Redis is unreachable, log a warning and indicate that idempotency keys will use the database instead.
+	rdb, err := redis.NewClient(cfg.RedisURL)
+	if err != nil {
+		logger.Error("failed to connect to redis", "err", err)
+		os.Exit(1)
+	}
+	if err := rdb.Ping(context.Background()).Err(); err != nil {
+		logger.Warn("redis unreachable, idempotency keys uses database", "err", err)
+	} else {
+		logger.Info("connected to redis")
+	}
 
+	mux := http.NewServeMux()
 	// Health and readiness endpoints
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, r, http.StatusOK, map[string]string{"status": "ok"})
@@ -64,7 +77,8 @@ func main() {
 
 	// Wallet service setup
 	svc := wallet.NewService(wallet.NewStore(pool))
-	wallet.NewHandler(svc).Register(mux)
+	keys := idempotency.NewStore(pool, rdb)
+	wallet.NewHandler(svc, keys).Register(mux)
 
 	// Catch-all handler for unmatched routes
 	mux.HandleFunc("/", httpx.NotFound)
@@ -82,6 +96,9 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Start the idempotency key cleanup in a separate goroutine. This routine will periodically delete expired idempotency keys from the database to prevent the accumulation of stale keys.
+	go keys.Cleanup(ctx, time.Hour)
 
 	go func() {
 		logger.Info("wallet service listening", "addr", srv.Addr)
@@ -102,7 +119,8 @@ func main() {
 	}
 	logger.Info("wallet service stopped gracefully")
 
-	// Close the database connection pool at the last step to ensure all database operations are completed before shutting down the service.
+	// Close the database and Redis connection pools at the last step to ensure all database operations are completed before shutting down the service.
 	pool.Close()
-	logger.Info("database connection pool closed")
+	rdb.Close()
+	logger.Info("database and redis connection pool closed")
 }

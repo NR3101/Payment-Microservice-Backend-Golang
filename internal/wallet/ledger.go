@@ -27,8 +27,11 @@ type Transaction struct {
 	Entries []Entry `json:"entries"`
 }
 
-// inTx executes the provided function within a database transaction. It begins a transaction, executes the function, and commits or rolls back the transaction based on the outcome of the function. If a transaction collides with another, it retries the operation up to a maximum number of attempts defined by MaxAttempts. If the context is canceled, it returns the last encountered error.
+// inTx executes the provided function within a database transaction. It checks if the Store already has an active transaction (s.tx). If it does, it executes the function using the existing transaction. If not, it starts a new transaction and retries the function in case of transient errors.
 func (s *Store) inTx(ctx context.Context, fn func(q *walletdb.Queries) error) error {
+	if s.tx != nil {
+		return fn(s.q)
+	}
 	return postgres.Retry(ctx, func() error {
 		return s.tryTx(ctx, fn)
 	})
