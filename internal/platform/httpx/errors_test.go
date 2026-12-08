@@ -47,6 +47,7 @@ func TestError(t *testing.T) {
 	}{
 		{"not found", fmt.Errorf("account 42: %w", apperr.ErrNotFound), 404, "not_found", "account 42: not found"},
 		{"conflict", fmt.Errorf("wallet exists: %w", apperr.ErrConflict), 409, "conflict", "wallet exists: conflict"},
+		{"unauthenticated", fmt.Errorf("bad token: %w", apperr.ErrUnauthenticated), 401, "unauthenticated", "bad token: unauthenticated"},
 		{"rule", fmt.Errorf("wallet 42: %w", broke), 422, "insufficient_funds", "wallet 42: insufficient funds for this transaction"},
 		{"validation", invalid.Err(), 422, "invalid_input", "invalid input: amount"},
 		{"internal", errors.New("dial tcp 10.0.0.7:5432: refused"), 500, "internal", "internal server error"},

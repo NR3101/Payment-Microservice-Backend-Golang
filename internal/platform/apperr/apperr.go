@@ -8,8 +8,9 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("not found")
-	ErrConflict = errors.New("conflict")
+	ErrNotFound        = errors.New("not found")
+	ErrConflict        = errors.New("conflict")
+	ErrUnauthenticated = errors.New("unauthenticated")
 )
 
 // ValidationError represents an error that occurs when validating input data. It contains a map of field names to their corresponding validation error messages.
