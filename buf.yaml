@@ -1,0 +1,10 @@
+# buf's config file that tells buf where our contracts live and what rules they should follow.
+version: v2
+modules:
+  - path: proto
+lint:
+  use:
+    - STANDARD
+breaking:
+  use:
+    - FILE

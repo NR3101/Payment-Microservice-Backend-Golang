@@ -5,19 +5,27 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
+	walletv1 "github.com/NR3101/payments/gen/go/wallet/v1"
+	"github.com/NR3101/payments/internal/platform/authn"
 	"github.com/NR3101/payments/internal/platform/config"
+	"github.com/NR3101/payments/internal/platform/grpcx"
 	"github.com/NR3101/payments/internal/platform/httpx"
 	"github.com/NR3101/payments/internal/platform/idempotency"
 	"github.com/NR3101/payments/internal/platform/logging"
 	"github.com/NR3101/payments/internal/platform/postgres"
 	"github.com/NR3101/payments/internal/platform/redis"
 	"github.com/NR3101/payments/internal/wallet"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/reflection"
 )
 
 var version = "dev"
@@ -59,6 +67,14 @@ func main() {
 		logger.Info("connected to redis")
 	}
 
+	// Read the public key from the specified file for verifying JWT tokens.
+	pub, err := authn.ReadPublicKey(cfg.PublicKeyFile)
+	if err != nil {
+		logger.Error("read auth public key", "err", err)
+		os.Exit(1)
+	}
+	verifier := authn.NewVerifier(pub) // Create a new JWT verifier using the public key.
+
 	mux := http.NewServeMux()
 	// Health and readiness endpoints
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -82,6 +98,18 @@ func main() {
 
 	// Catch-all handler for unmatched routes
 	mux.HandleFunc("/", httpx.NotFound)
+
+	// gRPC server setup: Every RPC needs an access token except for the health check service, which is public.
+	public := healthpb.Health_ServiceDesc.ServiceName
+	grpcSrv := grpcx.NewServer(logger, verifier.UnaryInterceptor(public))
+	walletv1.RegisterWalletServiceServer(grpcSrv, wallet.NewGRPCServer(svc, keys))
+	healthSrv := health.NewServer()
+	healthpb.RegisterHealthServer(grpcSrv, healthSrv)
+
+	// Register reflection service on gRPC server for development and debugging purposes. This allows clients(like grpccurl) to query the server for available services and methods.
+	if cfg.Env == "development" {
+		reflection.Register(grpcSrv)
+	}
 
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
@@ -108,16 +136,38 @@ func main() {
 		}
 	}()
 
+	// Start the gRPC server in a separate goroutine. It listens on the specified gRPC address and serves incoming gRPC requests. If the server fails to start or encounters an error, it logs the error and exits the application.
+	lis, err := net.Listen("tcp", cfg.GRPCAddr)
+	if err != nil {
+		logger.Error("gRPC listen", "err", err)
+		os.Exit(1)
+	}
+	go func() {
+		logger.Info("gRPC server listening", "addr", cfg.GRPCAddr)
+		if err := grpcSrv.Serve(lis); err != nil {
+			logger.Error("gRPC server failed", "err", err)
+			os.Exit(1)
+		}
+	}()
+
 	<-ctx.Done()
 	logger.Info("shutting down wallet service gracefully")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		logger.Error("server shutdown error", "error", err)
-	}
-	logger.Info("wallet service stopped gracefully")
+	// Shutdown the gRPC health server to stop responding to health check requests. This is done before shutting down the main gRPC server to ensure that any ongoing health checks are completed and that the service is marked as unhealthy before it stops accepting new requests.
+	healthSrv.Shutdown()
+	// After that we initiate the shutdown of both the HTTP and gRPC servers concurrently using a WaitGroup to wait for both shutdowns to complete. This ensures that all ongoing requests are completed before the application exits, allowing for a graceful shutdown of the service.
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			logger.Error("http shutdown failed", "err", err)
+		}
+	})
+	wg.Go(func() { grpcx.Shutdown(shutdownCtx, grpcSrv) })
+	wg.Wait()
+	logger.Info("all servers stopped gracefully")
 
 	// Close the database and Redis connection pools at the last step to ensure all database operations are completed before shutting down the service.
 	pool.Close()

@@ -1,0 +1,20 @@
+# What buf should generate for us from our .proto files and where to put the generated code.
+version: v2
+# Deletes the output directory before generating new code.
+clean: true
+# The managed section is used to configure the behavior of buf's managed mode, which allows for automatic generation of code based on the .proto files. In this case, it is enabled and overrides the go_package_prefix option to specify the package path for the generated Go code.
+managed:
+  enabled: true
+  override:
+    - file_option: go_package_prefix
+      value: github.com/NR3101/payments/gen
+# The plugins section specifies the plugins to use for code generation. In this case, it includes the protoc-gen-go and protoc-gen-go-grpc plugins, which generate Go code for gRPC services and messages. The out option specifies the output directory for the generated code, and the opt option specifies additional options for the plugins, such as paths=source_relative to generate code with relative import paths.
+plugins:
+  - local: protoc-gen-go
+    out: gen/go
+    opt:
+      - paths=source_relative
+  - local: protoc-gen-go-grpc
+    out: gen/go
+    opt:
+      - paths=source_relative

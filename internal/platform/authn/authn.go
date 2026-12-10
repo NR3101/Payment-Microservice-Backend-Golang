@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -86,8 +89,8 @@ type userIDKey struct{}
 // Require is a middleware that enforces authentication by verifying the presence and validity of a Bearer token in the Authorization header. It extracts the token, verifies it using the Verifier, and if valid, adds the user ID to the request context. If the token is missing or invalid, it responds with an appropriate error and sets the WWW-Authenticate header to indicate that authentication is required.
 func (v *Verifier) Require(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-		if !strings.EqualFold(scheme, "Bearer") || token == "" {
+		token := bearer(r.Header.Get("Authorization"))
+		if token == "" {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			httpx.Error(w, r, ErrMissingToken)
 			return
@@ -99,14 +102,48 @@ func (v *Verifier) Require(next http.Handler) http.Handler {
 			httpx.Error(w, r, ErrInvalidToken)
 			return
 		}
-		ctx := context.WithValue(r.Context(), userIDKey{}, id)
-		ctx = logging.With(ctx, slog.String("user_id", id.String()))
-		next.ServeHTTP(w, r.WithContext(ctx))
+		next.ServeHTTP(w, r.WithContext(withUser(r.Context(), id)))
 	})
+}
+
+// bearer extracts the Bearer token from the Authorization header. It checks if the header starts with "Bearer " (case-insensitive) and returns the token part. If the header does not contain a valid Bearer token, it returns an empty string.
+func bearer(token string) string {
+	scheme, token, _ := strings.Cut(token, " ")
+	if !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	return token
+}
+
+// withUser adds the authenticated user's ID to the request context. It creates a new context with the user ID and also adds a logging attribute for the user ID, allowing it to be included in log entries for better traceability of requests associated with a specific user.
+func withUser(ctx context.Context, id uuid.UUID) context.Context {
+	ctx = context.WithValue(ctx, userIDKey{}, id)
+	return logging.With(ctx, slog.String("user_id", id.String()))
 }
 
 // UserID retrieves the authenticated user's ID from the request context. It returns the user ID and a boolean indicating whether the user ID was found in the context. If the user ID is not present, it returns uuid.Nil and false.
 func UserID(ctx context.Context) (uuid.UUID, bool) {
 	id, ok := ctx.Value(userIDKey{}).(uuid.UUID)
 	return id, ok
+}
+
+// ReadPublicKey reads an Ed25519 public key from a PEM-encoded file at the specified path. It decodes the PEM block, parses the public key, and returns it. If the file does not contain a valid public key or if any error occurs during reading or parsing, it returns an appropriate error.
+func ReadPublicKey(path string) (ed25519.PublicKey, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	block, _ := pem.Decode(data)
+	if block == nil || block.Type != "PUBLIC KEY" {
+		return nil, fmt.Errorf("%s: no public key", path)
+	}
+	key, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	ed, ok := key.(ed25519.PublicKey)
+	if !ok {
+		return nil, fmt.Errorf("%s: a %T is not an Ed25519 public key", path, key)
+	}
+	return ed, nil
 }

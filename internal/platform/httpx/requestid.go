@@ -17,15 +17,19 @@ type requestIDKey struct{}
 // RequestID is a middleware that ensures each request has a unique request ID. It checks for an existing request ID in the request headers, validates it, and if it's not valid or missing, generates a new one. The request ID is then added to the request context and response headers for tracking purposes.
 func RequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := r.Header.Get(RequestIDHeader)
-		if !validRequestID(id) {
-			id = rand.Text()
-		}
-		ctx := context.WithValue(r.Context(), requestIDKey{}, id)
-		ctx = logging.With(ctx, slog.String("request_id", id))
+		ctx, id := WithRequestID(r.Context(), r.Header.Get(RequestIDHeader))
 		w.Header().Set(RequestIDHeader, id)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// WithRequestID retrieves the request ID from the context or generates a new one if it's not present or invalid. It returns a new context with the request ID and the request ID itself.
+func WithRequestID(ctx context.Context, id string) (context.Context, string) {
+	if !validRequestID(id) {
+		id = rand.Text()
+	}
+	ctx = context.WithValue(ctx, requestIDKey{}, id)
+	return logging.With(ctx, slog.String("request_id", id)), id
 }
 
 // RequestIDFrom retrieves the request ID from the context. If no request ID is found, it returns an empty string.

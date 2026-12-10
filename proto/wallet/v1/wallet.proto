@@ -1,0 +1,78 @@
+syntax = "proto3";
+
+// Version 1 of the wallet service API.A breaking change in this API will result in a new major version of the API i.e. a new package(v2,v3 so on).
+package wallet.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// The wallet service provides Wallet APIs for our other internal services.Clients outside of our internal use REST API through the API gateway should not use this service directly.
+service WalletService {
+  // GetWallet returns the wallet details for a given user.
+  rpc GetWallet(GetWalletRequest) returns (GetWalletResponse);
+  // GetBalance returns the balance for a given wallet derived from its ledger entries.
+  rpc GetBalance(GetBalanceRequest) returns (GetBalanceResponse);
+  // Transfer transfers money from one wallet to another wallet with same currency.It runs once per idempotency key and a retry with the same idempotency key will return the same result as the first request and moves no money.
+  rpc Transfer(TransferRequest) returns (TransferResponse);
+}
+
+message Money {
+  // The amount of money in the smallest unit of the currency(1050 for $10.50).
+  int64 amount_minor = 1;
+  // The currency code in ISO 4217 format.
+  string currency = 2;
+}
+
+message Wallet {
+  // The unique identifier for the wallet.
+  string id = 1;
+  // The user ID associated with the wallet.
+  string owner_id = 2;
+  // The currency of the wallet in ISO 4217 format.
+  string  currency = 3;
+  google.protobuf.Timestamp create_time = 4;
+}
+
+message GetWalletRequest {
+  // The unique identifier for the wallet.
+  string wallet_id = 1;
+}
+
+message GetWalletResponse {
+  // The wallet details.
+  Wallet wallet = 1;
+}
+
+message GetBalanceRequest {
+  // The unique identifier for the wallet.
+  string wallet_id = 1;
+}
+
+message GetBalanceResponse {
+  // The unique identifier for the wallet.
+  string wallet_id = 1;
+  // The balance of the wallet.
+  Money balance = 2;
+}
+
+message TransferRequest {
+  // Chosen by the client to ensure idempotency, unique per transfer request: 1 to 255 chars
+  string idempotency_key = 1;
+  // The unique identifier for the source wallet.
+  string from_wallet_id = 2;
+  // The unique identifier for the destination wallet.
+  string to_wallet_id = 3;
+  // The amount of money to transfer.
+  Money amount = 4;
+}
+
+message TransferResponse {
+  // The unique identifier for the transfer.
+  string transaction_id = 1;
+  // The unique identifier for the source wallet.
+  string from_wallet_id = 2;
+  // The unique identifier for the destination wallet.
+  string to_wallet_id = 3;
+  // The amount of money transferred.
+  Money amount = 4;
+  google.protobuf.Timestamp create_time = 5;
+}
