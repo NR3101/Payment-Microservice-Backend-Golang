@@ -1,9 +1,11 @@
 package wallet
 
 import (
+	"context"
 	"net/http"
 	"time"
 
+	"github.com/NR3101/payments/internal/platform/authn"
 	"github.com/NR3101/payments/internal/platform/httpx"
 	"github.com/NR3101/payments/internal/platform/idempotency"
 	"github.com/google/uuid"
@@ -83,9 +85,15 @@ func walletID(r *http.Request) (uuid.UUID, error) {
 	return id, nil
 }
 
-// caller returns the identity of the caller making the request. Until authentication is implemented, it returns "anonymous" for all requests.
-func caller(r *http.Request) string {
-	return "anonymous"
+// caller extracts the user ID from the request context. It returns a zero UUID if the user ID is not present, which indicates that the request is unauthenticated.
+func caller(ctx context.Context) uuid.UUID {
+	user, _ := authn.UserID(ctx)
+	return user
+}
+
+// as returns a new Service instance that operates on behalf of the user making the request. It extracts the user ID from the request context and uses it to create a new Service instance with the appropriate user context. This is useful for performing actions that require user context, such as creating wallets or transferring funds.
+func (h *Handler) as(r *http.Request) *Service {
+	return h.svc.As(caller(r.Context()))
 }
 
 // idempotent is a helper function that wraps the execution of a request handler with idempotency support. It extracts the idempotency key from the request, claims it, and executes the provided function within a database transaction. If the request has already been processed with the same key, it returns the cached response. If the request is still in progress, it returns an error indicating that the request is in progress. The function ensures that requests with the same idempotency key are not processed multiple times, providing a consistent and reliable experience for clients.
@@ -93,13 +101,13 @@ func (h *Handler) idempotent(
 	w http.ResponseWriter, r *http.Request,
 	req any, do func(svc *Service) (idempotency.Response, error),
 ) error {
-	key, err := idempotency.NewKey(r, caller(r), req)
+	key, err := idempotency.NewKey(r, caller(r.Context()).String(), req)
 	if err != nil {
 		return err
 	}
 
 	res, err := h.keys.Run(r.Context(), key, func(tx pgx.Tx) (idempotency.Response, error) {
-		return do(h.svc.WithTx(tx))
+		return do(h.as(r).WithTx(tx))
 	})
 	if err != nil {
 		return err
@@ -110,13 +118,12 @@ func (h *Handler) idempotent(
 
 func (h *Handler) createWallet(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
-		OwnerID  string `json:"owner_id"`
 		Currency string `json:"currency"`
 	}
 	if err := httpx.DecodeJSON(w, r, &req); err != nil {
 		return err
 	}
-	acc, err := h.svc.CreateWallet(r.Context(), req.OwnerID, req.Currency)
+	acc, err := h.svc.CreateWallet(r.Context(), caller(r.Context()).String(), req.Currency)
 	if err != nil {
 		return err
 	}
@@ -130,7 +137,7 @@ func (h *Handler) getWallet(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	acc, err := h.svc.Wallet(r.Context(), id)
+	acc, err := h.as(r).Wallet(r.Context(), id)
 	if err != nil {
 		return err
 	}
@@ -143,7 +150,7 @@ func (h *Handler) getBalance(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	b, err := h.svc.Balance(r.Context(), id)
+	b, err := h.as(r).Balance(r.Context(), id)
 	if err != nil {
 		return err
 	}
@@ -212,7 +219,7 @@ func (h *Handler) listEntries(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	page, err := h.svc.Entries(r.Context(), id, r.URL.Query().Get("cursor"), limit)
+	page, err := h.as(r).Entries(r.Context(), id, r.URL.Query().Get("cursor"), limit)
 	if err != nil {
 		return err
 	}

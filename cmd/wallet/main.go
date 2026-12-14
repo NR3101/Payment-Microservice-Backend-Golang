@@ -91,10 +91,13 @@ func main() {
 		httpx.WriteJSON(w, r, http.StatusOK, map[string]string{"status": "ready"})
 	})
 
-	// Wallet service setup
+	// Wallet service API setup, every route needs an access token except for the health and readiness endpoints, which are public.
 	svc := wallet.NewService(wallet.NewStore(pool))
 	keys := idempotency.NewStore(pool, rdb)
-	wallet.NewHandler(svc, keys).Register(mux)
+	api := http.NewServeMux()
+	wallet.NewHandler(svc, keys).Register(api)
+	api.HandleFunc("/", httpx.NotFound)
+	mux.Handle("/v1/", verifier.Require(api))
 
 	// Catch-all handler for unmatched routes
 	mux.HandleFunc("/", httpx.NotFound)

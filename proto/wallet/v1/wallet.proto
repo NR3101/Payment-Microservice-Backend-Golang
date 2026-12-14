@@ -7,10 +7,14 @@ import "google/protobuf/timestamp.proto";
 
 // The wallet service provides Wallet APIs for our other internal services.Clients outside of our internal use REST API through the API gateway should not use this service directly.
 service WalletService {
+  // CreateWallet creates a new wallet for a caller in one currency. A user has atmost one wallet per currency.
+  rpc CreateWallet(CreateWalletRequest) returns (CreateWalletResponse);
   // GetWallet returns the wallet details for a given user.
   rpc GetWallet(GetWalletRequest) returns (GetWalletResponse);
   // GetBalance returns the balance for a given wallet derived from its ledger entries.
   rpc GetBalance(GetBalanceRequest) returns (GetBalanceResponse);
+  // Deposit deposits money from outside to one of the caller's wallet,once per idempotency key like Transfer.
+  rpc Deposit(DepositRequest) returns (DepositResponse);
   // Transfer transfers money from one wallet to another wallet with same currency.It runs once per idempotency key and a retry with the same idempotency key will return the same result as the first request and moves no money.
   rpc Transfer(TransferRequest) returns (TransferResponse);
 }
@@ -30,6 +34,16 @@ message Wallet {
   // The currency of the wallet in ISO 4217 format.
   string  currency = 3;
   google.protobuf.Timestamp create_time = 4;
+}
+
+message  CreateWalletRequest {
+  // The currency of the wallet in ISO 4217 format.
+  string currency = 1;
+}
+
+message CreateWalletResponse {
+  // The wallet details.
+  Wallet wallet = 1;
 }
 
 message GetWalletRequest {
@@ -52,6 +66,25 @@ message GetBalanceResponse {
   string wallet_id = 1;
   // The balance of the wallet.
   Money balance = 2;
+}
+
+message DepositRequest {
+  // Chosen by the client to ensure idempotency, unique per deposit request: 1 to 255 chars
+  string idempotency_key = 1;
+  // The unique identifier for the wallet.
+  string wallet_id = 2;
+  // The amount of money to deposit.
+  Money amount = 3;
+}
+
+message DepositResponse {
+  // The unique identifier for the deposit transaction.
+  string transaction_id = 1;
+  // The unique identifier for the wallet.
+  string wallet_id = 2;
+  // The amount of money deposited.
+  Money amount = 3;
+  google.protobuf.Timestamp create_time = 4;
 }
 
 message TransferRequest {

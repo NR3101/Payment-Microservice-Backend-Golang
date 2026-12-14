@@ -1,0 +1,1342 @@
+{
+  "info": {
+    "name": "Payments Microservice API",
+    "description": "End-to-end local HTTP checks for the Payments microservice. This collection contains the gateway and direct wallet HTTP APIs; gRPC requests are intentionally omitted.\n\nSetup: start Postgres and Redis, apply auth and wallet migrations, run auth on :8082, wallet HTTP on :8081, and gateway on :8080 with GATEWAY_AUTH_URL=http://localhost:8082. Select no environment: all URLs, credentials, generated IDs, and tokens are collection variables in this file.\n\nRun the HTTP folders in order for the full flow. Scripts generate unique test users, capture tokens and IDs, assert status/response fields/request IDs, and verify idempotent retries. Wallet mutation retries reuse the same request key and payload. Amounts use integer minor units. Test data is local-only; created users and append-only ledger records are not automatically removed. Cleanup revokes the primary refresh-token family.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "HTTP",
+      "item": [
+        {
+          "name": "Service Health",
+          "item": [
+            {
+              "name": "Gateway health",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{gateway_url}}/healthz"
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Gateway is healthy', () => pm.response.to.have.status(200));",
+                      "pm.test('Health status is ok', () => pm.expect(pm.response.json().status).to.eql('ok'));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Auth service health",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{auth_service_url}}/healthz"
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Auth service is healthy', () => pm.response.to.have.status(200));",
+                      "pm.test('Health status is ok', () => pm.expect(pm.response.json().status).to.eql('ok'));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Auth service readiness",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{auth_service_url}}/readyz"
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Auth service is ready', () => pm.response.to.have.status(200));",
+                      "pm.test('Readiness status is ready', () => pm.expect(pm.response.json().status).to.eql('ready'));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Wallet service health",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{wallet_http_url}}/healthz"
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Wallet service is healthy', () => pm.response.to.have.status(200));",
+                      "pm.test('Health status is ok', () => pm.expect(pm.response.json().status).to.eql('ok'));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Wallet service readiness",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{wallet_http_url}}/readyz"
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Wallet service is ready', () => pm.response.to.have.status(200));",
+                      "pm.test('Readiness status is ready', () => pm.expect(pm.response.json().status).to.eql('ready'));"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "description": "Public health checks and service readiness checks."
+        },
+        {
+          "name": "Gateway",
+          "item": [
+            {
+              "name": "Authentication",
+              "item": [
+                {
+                  "name": "Register primary user",
+                  "request": {
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Content-Type",
+                        "value": "application/json",
+                        "type": "text"
+                      }
+                    ],
+                    "url": "{{gateway_url}}/v1/auth/register",
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\n  \"email\": \"{{primary_email}}\",\n  \"password\": \"{{test_password}}\"\n}",
+                      "options": {
+                        "raw": {
+                          "language": "json"
+                        }
+                      }
+                    }
+                  },
+                  "response": [],
+                  "event": [
+                    {
+                      "listen": "prerequest",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "const runId = pm.variables.replaceIn('{{$guid}}');",
+                          "pm.collectionVariables.set('test_run_id', runId);",
+                          "pm.collectionVariables.set('primary_email', `payments.primary.${Date.now()}-${Math.floor(Math.random() * 100000)}@example.com`);",
+                          "[",
+                          "  'primary_access_token',",
+                          "  'primary_refresh_token',",
+                          "  'primary_user_id',",
+                          "  'counterparty_access_token',",
+                          "  'gateway_primary_usd_wallet_id',",
+                          "  'gateway_counterparty_usd_wallet_id',",
+                          "  'direct_primary_gbp_wallet_id',",
+                          "  'direct_counterparty_gbp_wallet_id',",
+                          "  'grpc_primary_inr_wallet_id',",
+                          "  'grpc_counterparty_inr_wallet_id'",
+                          "].forEach((key) => pm.collectionVariables.unset(key));"
+                        ]
+                      }
+                    },
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('Primary user is registered', () => pm.response.to.have.status(201));",
+                          "const user = pm.response.json();",
+                          "pm.test('Registration returns a user ID and email', () => {",
+                          "  pm.expect(user.id).to.be.a('string');",
+                          "  pm.expect(user.email).to.eql(pm.collectionVariables.get('primary_email'));",
+                          "});",
+                          "pm.collectionVariables.set('primary_user_id', user.id);"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "Login primary user",
+                  "request": {
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Content-Type",
+                        "value": "application/json",
+                        "type": "text"
+                      }
+                    ],
+                    "url": "{{gateway_url}}/v1/auth/login",
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\n  \"email\": \"{{primary_email}}\",\n  \"password\": \"{{test_password}}\"\n}",
+                      "options": {
+                        "raw": {
+                          "language": "json"
+                        }
+                      }
+                    }
+                  },
+                  "response": [],
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('Primary user login succeeds', () => pm.response.to.have.status(200));",
+                          "const tokens = pm.response.json();",
+                          "pm.test('Login returns bearer access and refresh tokens', () => {",
+                          "  pm.expect(tokens.token_type).to.eql('Bearer');",
+                          "  pm.expect(tokens.access_token).to.be.a('string').and.not.empty;",
+                          "  pm.expect(tokens.refresh_token).to.be.a('string').and.not.empty;",
+                          "  pm.expect(tokens.expires_in).to.be.above(0);",
+                          "});",
+                          "pm.collectionVariables.set('primary_access_token', tokens.access_token);",
+                          "pm.collectionVariables.set('primary_refresh_token', tokens.refresh_token);"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "Get current user",
+                  "request": {
+                    "method": "GET",
+                    "header": [],
+                    "url": "{{gateway_url}}/v1/auth/me",
+                    "auth": {
+                      "type": "bearer",
+                      "bearer": [
+                        {
+                          "key": "token",
+                          "value": "{{primary_access_token}}",
+                          "type": "string"
+                        }
+                      ]
+                    }
+                  },
+                  "response": [],
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('Current user lookup succeeds', () => pm.response.to.have.status(200));",
+                          "pm.test('Current user is the registered primary user', () => {",
+                          "  pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('primary_user_id'));",
+                          "});"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "Refresh primary tokens",
+                  "request": {
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Content-Type",
+                        "value": "application/json",
+                        "type": "text"
+                      }
+                    ],
+                    "url": "{{gateway_url}}/v1/auth/refresh",
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\n  \"refresh_token\": \"{{primary_refresh_token}}\"\n}",
+                      "options": {
+                        "raw": {
+                          "language": "json"
+                        }
+                      }
+                    }
+                  },
+                  "response": [],
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('Refresh token rotation succeeds', () => pm.response.to.have.status(200));",
+                          "const tokens = pm.response.json();",
+                          "pm.test('Refresh returns a new access and refresh token', () => {",
+                          "  pm.expect(tokens.access_token).to.be.a('string').and.not.empty;",
+                          "  pm.expect(tokens.refresh_token).to.be.a('string').and.not.empty;",
+                          "  pm.expect(tokens.refresh_token).not.to.eql(pm.collectionVariables.get('primary_refresh_token'));",
+                          "});",
+                          "pm.collectionVariables.set('primary_access_token', tokens.access_token);",
+                          "pm.collectionVariables.set('primary_refresh_token', tokens.refresh_token);"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "Register counterparty",
+                  "request": {
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Content-Type",
+                        "value": "application/json",
+                        "type": "text"
+                      }
+                    ],
+                    "url": "{{gateway_url}}/v1/auth/register",
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\n  \"email\": \"{{counterparty_email}}\",\n  \"password\": \"{{test_password}}\"\n}",
+                      "options": {
+                        "raw": {
+                          "language": "json"
+                        }
+                      }
+                    }
+                  },
+                  "response": [],
+                  "event": [
+                    {
+                      "listen": "prerequest",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.collectionVariables.set('counterparty_email', `payments.counterparty.${Date.now()}-${Math.floor(Math.random() * 100000)}@example.com`);"
+                        ]
+                      }
+                    },
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('Counterparty is registered', () => pm.response.to.have.status(201));",
+                          "const user = pm.response.json();",
+                          "pm.test('Registration returns a counterparty ID', () => pm.expect(user.id).to.be.a('string'));",
+                          "pm.collectionVariables.set('counterparty_user_id', user.id);"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "Login counterparty",
+                  "request": {
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Content-Type",
+                        "value": "application/json",
+                        "type": "text"
+                      }
+                    ],
+                    "url": "{{gateway_url}}/v1/auth/login",
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\n  \"email\": \"{{counterparty_email}}\",\n  \"password\": \"{{test_password}}\"\n}",
+                      "options": {
+                        "raw": {
+                          "language": "json"
+                        }
+                      }
+                    }
+                  },
+                  "response": [],
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('Counterparty login succeeds', () => pm.response.to.have.status(200));",
+                          "const tokens = pm.response.json();",
+                          "pm.test('Counterparty access token is present', () => pm.expect(tokens.access_token).to.be.a('string').and.not.empty);",
+                          "pm.collectionVariables.set('counterparty_access_token', tokens.access_token);"
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ],
+              "description": "Registration, token issuance, rotation, and authenticated profile lookup."
+            },
+            {
+              "name": "Wallet API",
+              "item": [
+                {
+                  "name": "Create primary USD wallet",
+                  "request": {
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Content-Type",
+                        "value": "application/json",
+                        "type": "text"
+                      }
+                    ],
+                    "url": "{{gateway_url}}/v1/wallets",
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\n  \"currency\": \"USD\"\n}",
+                      "options": {
+                        "raw": {
+                          "language": "json"
+                        }
+                      }
+                    }
+                  },
+                  "response": [],
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('Primary USD wallet is created', () => pm.response.to.have.status(201));",
+                          "const wallet = pm.response.json();",
+                          "pm.test('Wallet is a USD wallet owned by the primary user', () => {",
+                          "  pm.expect(wallet.id).to.be.a('string');",
+                          "  pm.expect(wallet.currency).to.eql('USD');",
+                          "  pm.expect(wallet.owner_id).to.eql(pm.collectionVariables.get('primary_user_id'));",
+                          "});",
+                          "pm.collectionVariables.set('gateway_primary_usd_wallet_id', wallet.id);"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "Create counterparty USD wallet",
+                  "request": {
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Content-Type",
+                        "value": "application/json",
+                        "type": "text"
+                      }
+                    ],
+                    "url": "{{gateway_url}}/v1/wallets",
+                    "auth": {
+                      "type": "bearer",
+                      "bearer": [
+                        {
+                          "key": "token",
+                          "value": "{{counterparty_access_token}}",
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\n  \"currency\": \"USD\"\n}",
+                      "options": {
+                        "raw": {
+                          "language": "json"
+                        }
+                      }
+                    }
+                  },
+                  "response": [],
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('Counterparty USD wallet is created', () => pm.response.to.have.status(201));",
+                          "const wallet = pm.response.json();",
+                          "pm.test('Counterparty wallet belongs to the second user', () => {",
+                          "  pm.expect(wallet.currency).to.eql('USD');",
+                          "  pm.expect(wallet.owner_id).to.eql(pm.collectionVariables.get('counterparty_user_id'));",
+                          "});",
+                          "pm.collectionVariables.set('gateway_counterparty_usd_wallet_id', wallet.id);"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "Get primary wallet",
+                  "request": {
+                    "method": "GET",
+                    "header": [],
+                    "url": "{{gateway_url}}/v1/wallets/{{gateway_primary_usd_wallet_id}}"
+                  },
+                  "response": [],
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('Wallet lookup succeeds', () => pm.response.to.have.status(200));",
+                          "pm.test('Returned wallet ID matches the created wallet', () => {",
+                          "  pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('gateway_primary_usd_wallet_id'));",
+                          "});"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "Deposit 100 USD",
+                  "request": {
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Content-Type",
+                        "value": "application/json",
+                        "type": "text"
+                      },
+                      {
+                        "key": "Idempotency-Key",
+                        "value": "{{test_run_id}}-gateway-deposit",
+                        "type": "text"
+                      }
+                    ],
+                    "url": "{{gateway_url}}/v1/wallets/{{gateway_primary_usd_wallet_id}}/deposits",
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\n  \"amount\": 10000,\n  \"currency\": \"USD\"\n}",
+                      "options": {
+                        "raw": {
+                          "language": "json"
+                        }
+                      }
+                    }
+                  },
+                  "response": [],
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('Deposit succeeds', () => pm.response.to.have.status(201));",
+                          "const result = pm.response.json();",
+                          "pm.test('Deposit records 10000 USD minor units', () => {",
+                          "  pm.expect(result.wallet_id).to.eql(pm.collectionVariables.get('gateway_primary_usd_wallet_id'));",
+                          "  pm.expect(result.amount).to.eql({ amount: 10000, currency: 'USD' });",
+                          "  pm.expect(result.transaction_id).to.be.a('string');",
+                          "});",
+                          "pm.collectionVariables.set('gateway_deposit_transaction_id', result.transaction_id);"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "Retry deposit with same key",
+                  "request": {
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Content-Type",
+                        "value": "application/json",
+                        "type": "text"
+                      },
+                      {
+                        "key": "Idempotency-Key",
+                        "value": "{{test_run_id}}-gateway-deposit",
+                        "type": "text"
+                      }
+                    ],
+                    "url": "{{gateway_url}}/v1/wallets/{{gateway_primary_usd_wallet_id}}/deposits",
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\n  \"amount\": 10000,\n  \"currency\": \"USD\"\n}",
+                      "options": {
+                        "raw": {
+                          "language": "json"
+                        }
+                      }
+                    }
+                  },
+                  "response": [],
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('Retry returns the stored deposit response', () => pm.response.to.have.status(201));",
+                          "pm.test('Retry is marked as a replay', () => pm.expect(pm.response.headers.get('Idempotent-Replayed')).to.eql('true'));",
+                          "pm.test('Retry does not create another transaction', () => {",
+                          "  pm.expect(pm.response.json().transaction_id).to.eql(pm.collectionVariables.get('gateway_deposit_transaction_id'));",
+                          "});"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "Get balance after deposit",
+                  "request": {
+                    "method": "GET",
+                    "header": [],
+                    "url": "{{gateway_url}}/v1/wallets/{{gateway_primary_usd_wallet_id}}/balance"
+                  },
+                  "response": [],
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('Balance lookup succeeds', () => pm.response.to.have.status(200));",
+                          "pm.test('Deposit appears exactly once in the balance', () => {",
+                          "  pm.expect(pm.response.json().balance).to.eql({ amount: 10000, currency: 'USD' });",
+                          "});"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "Transfer 25 USD",
+                  "request": {
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Content-Type",
+                        "value": "application/json",
+                        "type": "text"
+                      },
+                      {
+                        "key": "Idempotency-Key",
+                        "value": "{{test_run_id}}-gateway-transfer",
+                        "type": "text"
+                      }
+                    ],
+                    "url": "{{gateway_url}}/v1/transfers",
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\n  \"from\": \"{{gateway_primary_usd_wallet_id}}\",\n  \"to\": \"{{gateway_counterparty_usd_wallet_id}}\",\n  \"amount\": 2500,\n  \"currency\": \"USD\"\n}",
+                      "options": {
+                        "raw": {
+                          "language": "json"
+                        }
+                      }
+                    }
+                  },
+                  "response": [],
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('Transfer succeeds', () => pm.response.to.have.status(201));",
+                          "const result = pm.response.json();",
+                          "pm.test('Transfer records the expected wallets and amount', () => {",
+                          "  pm.expect(result.from).to.eql(pm.collectionVariables.get('gateway_primary_usd_wallet_id'));",
+                          "  pm.expect(result.to).to.eql(pm.collectionVariables.get('gateway_counterparty_usd_wallet_id'));",
+                          "  pm.expect(result.amount).to.eql({ amount: 2500, currency: 'USD' });",
+                          "});",
+                          "pm.collectionVariables.set('gateway_transfer_transaction_id', result.transaction_id);"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "Retry transfer with same key",
+                  "request": {
+                    "method": "POST",
+                    "header": [
+                      {
+                        "key": "Content-Type",
+                        "value": "application/json",
+                        "type": "text"
+                      },
+                      {
+                        "key": "Idempotency-Key",
+                        "value": "{{test_run_id}}-gateway-transfer",
+                        "type": "text"
+                      }
+                    ],
+                    "url": "{{gateway_url}}/v1/transfers",
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\n  \"from\": \"{{gateway_primary_usd_wallet_id}}\",\n  \"to\": \"{{gateway_counterparty_usd_wallet_id}}\",\n  \"amount\": 2500,\n  \"currency\": \"USD\"\n}",
+                      "options": {
+                        "raw": {
+                          "language": "json"
+                        }
+                      }
+                    }
+                  },
+                  "response": [],
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('Transfer retry returns the original response', () => pm.response.to.have.status(201));",
+                          "pm.test('Transfer retry is marked as a replay', () => pm.expect(pm.response.headers.get('Idempotent-Replayed')).to.eql('true'));",
+                          "pm.test('Transfer retry uses the original transaction ID', () => {",
+                          "  pm.expect(pm.response.json().transaction_id).to.eql(pm.collectionVariables.get('gateway_transfer_transaction_id'));",
+                          "});"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "Get balance after transfer",
+                  "request": {
+                    "method": "GET",
+                    "header": [],
+                    "url": "{{gateway_url}}/v1/wallets/{{gateway_primary_usd_wallet_id}}/balance"
+                  },
+                  "response": [],
+                  "event": [
+                    {
+                      "listen": "test",
+                      "script": {
+                        "type": "text/javascript",
+                        "exec": [
+                          "pm.test('Source wallet balance reflects one transfer', () => {",
+                          "  pm.response.to.have.status(200);",
+                          "  pm.expect(pm.response.json().balance).to.eql({ amount: 7500, currency: 'USD' });",
+                          "});"
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ],
+              "description": "Public wallet and transfer routes. State changes use one stable idempotency key per test run."
+            }
+          ],
+          "description": "Public HTTP routes served by the API gateway."
+        },
+        {
+          "name": "Wallet Service Direct",
+          "item": [
+            {
+              "name": "Create primary GBP wallet",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": "{{wallet_http_url}}/v1/wallets",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"currency\": \"GBP\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Direct primary GBP wallet is created', () => pm.response.to.have.status(201));",
+                      "const wallet = pm.response.json();",
+                      "pm.test('Direct wallet is GBP and owned by the primary user', () => {",
+                      "  pm.expect(wallet.currency).to.eql('GBP');",
+                      "  pm.expect(wallet.owner_id).to.eql(pm.collectionVariables.get('primary_user_id'));",
+                      "});",
+                      "pm.collectionVariables.set('direct_primary_gbp_wallet_id', wallet.id);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Create counterparty GBP wallet",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": "{{wallet_http_url}}/v1/wallets",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{counterparty_access_token}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"currency\": \"GBP\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Direct counterparty GBP wallet is created', () => pm.response.to.have.status(201));",
+                      "const wallet = pm.response.json();",
+                      "pm.test('Direct wallet belongs to the counterparty', () => {",
+                      "  pm.expect(wallet.currency).to.eql('GBP');",
+                      "  pm.expect(wallet.owner_id).to.eql(pm.collectionVariables.get('counterparty_user_id'));",
+                      "});",
+                      "pm.collectionVariables.set('direct_counterparty_gbp_wallet_id', wallet.id);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Get primary GBP wallet",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{wallet_http_url}}/v1/wallets/{{direct_primary_gbp_wallet_id}}"
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Direct wallet lookup succeeds', () => pm.response.to.have.status(200));",
+                      "pm.test('Direct wallet ID matches the created wallet', () => {",
+                      "  pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('direct_primary_gbp_wallet_id'));",
+                      "});"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Deposit 50 GBP",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{test_run_id}}-direct-deposit",
+                    "type": "text"
+                  }
+                ],
+                "url": "{{wallet_http_url}}/v1/wallets/{{direct_primary_gbp_wallet_id}}/deposits",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"amount\": 5000,\n  \"currency\": \"GBP\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Direct deposit succeeds', () => pm.response.to.have.status(201));",
+                      "const result = pm.response.json();",
+                      "pm.test('Direct deposit records 5000 GBP minor units', () => {",
+                      "  pm.expect(result.amount).to.eql({ amount: 5000, currency: 'GBP' });",
+                      "  pm.expect(result.wallet_id).to.eql(pm.collectionVariables.get('direct_primary_gbp_wallet_id'));",
+                      "});",
+                      "pm.collectionVariables.set('direct_deposit_transaction_id', result.transaction_id);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Transfer 10 GBP",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{test_run_id}}-direct-transfer",
+                    "type": "text"
+                  }
+                ],
+                "url": "{{wallet_http_url}}/v1/transfers",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"from\": \"{{direct_primary_gbp_wallet_id}}\",\n  \"to\": \"{{direct_counterparty_gbp_wallet_id}}\",\n  \"amount\": 1000,\n  \"currency\": \"GBP\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Direct transfer succeeds', () => pm.response.to.have.status(201));",
+                      "const result = pm.response.json();",
+                      "pm.test('Direct transfer records the expected amount and wallets', () => {",
+                      "  pm.expect(result.amount).to.eql({ amount: 1000, currency: 'GBP' });",
+                      "  pm.expect(result.from).to.eql(pm.collectionVariables.get('direct_primary_gbp_wallet_id'));",
+                      "  pm.expect(result.to).to.eql(pm.collectionVariables.get('direct_counterparty_gbp_wallet_id'));",
+                      "});",
+                      "pm.collectionVariables.set('direct_transfer_transaction_id', result.transaction_id);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Get GBP balance",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{wallet_http_url}}/v1/wallets/{{direct_primary_gbp_wallet_id}}/balance"
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Direct balance lookup succeeds', () => pm.response.to.have.status(200));",
+                      "pm.test('Direct balance includes deposit minus transfer', () => {",
+                      "  pm.expect(pm.response.json().balance).to.eql({ amount: 4000, currency: 'GBP' });",
+                      "});"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "List ledger entries",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{wallet_http_url}}/v1/wallets/{{direct_primary_gbp_wallet_id}}/entries?limit=20"
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Ledger entries request succeeds', () => pm.response.to.have.status(200));",
+                      "const page = pm.response.json();",
+                      "pm.test('Entries include the deposit and transfer in newest-first order', () => {",
+                      "  pm.expect(page.entries).to.have.length(2);",
+                      "  pm.expect(page.entries[0].direction).to.eql('debit');",
+                      "  pm.expect(page.entries[0].amount).to.eql({ amount: 1000, currency: 'GBP' });",
+                      "  pm.expect(page.entries[1].direction).to.eql('credit');",
+                      "  pm.expect(page.entries[1].amount).to.eql({ amount: 5000, currency: 'GBP' });",
+                      "});"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "description": "Direct wallet HTTP endpoints, including ledger pagination not proxied by the public gateway."
+        },
+        {
+          "name": "Validation and errors",
+          "item": [
+            {
+              "name": "Reject unauthenticated wallet access",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{gateway_url}}/v1/wallets/{{gateway_primary_usd_wallet_id}}/balance",
+                "auth": {
+                  "type": "noauth"
+                }
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Private wallet route rejects a missing token', () => pm.response.to.have.status(401));",
+                      "pm.test('Error code is unauthenticated', () => {",
+                      "  pm.expect(pm.response.json().error.code).to.eql('unauthenticated');",
+                      "});"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Reject unsupported wallet currency",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": "{{gateway_url}}/v1/wallets",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{primary_access_token}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"currency\": \"XYZ\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Unsupported currency is rejected', () => pm.response.to.have.status(422));",
+                      "pm.test('Validation error identifies currency', () => {",
+                      "  pm.expect(pm.response.json().error.code).to.eql('invalid_input');",
+                      "  pm.expect(pm.response.json().error.fields).to.have.property('currency');",
+                      "});"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Reject insufficient-funds transfer",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{test_run_id}}-gateway-insufficient-funds",
+                    "type": "text"
+                  }
+                ],
+                "url": "{{gateway_url}}/v1/transfers",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{primary_access_token}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"from\": \"{{gateway_primary_usd_wallet_id}}\",\n  \"to\": \"{{gateway_counterparty_usd_wallet_id}}\",\n  \"amount\": 100000,\n  \"currency\": \"USD\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('Transfer exceeding balance is rejected', () => pm.response.to.have.status(422));",
+                      "pm.test('Error code is insufficient_funds', () => {",
+                      "  pm.expect(pm.response.json().error.code).to.eql('insufficient_funds');",
+                      "});"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "description": "Deliberate negative cases with assertions for the API's error contract."
+        }
+      ],
+      "description": "HTTP APIs exposed by the gateway and the wallet service."
+    },
+    {
+      "name": "Cleanup",
+      "item": [
+        {
+          "name": "Logout primary user",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": "{{gateway_url}}/v1/auth/logout",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{primary_access_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refresh_token\": \"{{primary_refresh_token}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Logout revokes the refresh-token family', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "description": "Optional final request to revoke the primary user's refresh-token family."
+    }
+  ],
+  "auth": {
+    "type": "noauth"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "const requestId = pm.variables.replaceIn('{{$guid}}');",
+          "pm.request.headers.upsert({ key: 'X-Request-ID', value: requestId });"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "pm.test('Response includes a request ID', () => {",
+          "  pm.expect(pm.response.headers.get('X-Request-ID')).to.be.a('string').and.not.empty;",
+          "});"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "gateway_url",
+      "value": "http://localhost:8080",
+      "type": "string",
+      "description": "Public HTTP API gateway"
+    },
+    {
+      "key": "auth_service_url",
+      "value": "http://localhost:8082",
+      "type": "string",
+      "description": "Auth service HTTP listener"
+    },
+    {
+      "key": "wallet_http_url",
+      "value": "http://localhost:8081",
+      "type": "string",
+      "description": "Wallet service HTTP listener"
+    },
+    {
+      "key": "test_password",
+      "value": "Correct-Horse-Battery-Staple-2026!",
+      "type": "string",
+      "description": "Local-only sample password (minimum length is 12 characters)"
+    },
+    {
+      "key": "test_run_id",
+      "value": "",
+      "type": "string",
+      "description": "Generated by Register primary user for idempotency keys"
+    },
+    {
+      "key": "primary_email",
+      "value": "",
+      "type": "string",
+      "description": "Generated by Register primary user"
+    },
+    {
+      "key": "primary_user_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "primary_access_token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "primary_refresh_token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "counterparty_email",
+      "value": "",
+      "type": "string",
+      "description": "Generated by Register counterparty"
+    },
+    {
+      "key": "counterparty_user_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "counterparty_access_token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "gateway_primary_usd_wallet_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "gateway_counterparty_usd_wallet_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "direct_primary_gbp_wallet_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "direct_counterparty_gbp_wallet_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "gateway_deposit_transaction_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "gateway_transfer_transaction_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "direct_deposit_transaction_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "direct_transfer_transaction_id",
+      "value": "",
+      "type": "string"
+    }
+  ]
+}

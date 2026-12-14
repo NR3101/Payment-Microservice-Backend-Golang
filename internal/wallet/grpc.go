@@ -39,9 +39,23 @@ func parseID(field, id string) (uuid.UUID, error) {
 	return wid, nil
 }
 
-// toMoney converts a Money struct from the internal representation to the gRPC representation defined in the walletv1 package. It maps the amount and currency fields accordingly.
+// toMoney converts a Money struct from the internal representation to the gRPC representation defined in the walletv1 package.
 func toMoney(m Money) *walletv1.Money {
 	return &walletv1.Money{AmountMinor: m.Amount, Currency: m.Currency}
+}
+
+// fromMoney converts a Money struct from the gRPC representation to the internal representation.
+func fromMoney(m *walletv1.Money) Money {
+	return Money{Amount: m.GetAmountMinor(), Currency: m.GetCurrency()}
+}
+
+// CreateWallet handles the CreateWallet gRPC request. It creates a new wallet for the caller in the specified currency. The method validates the request, performs the wallet creation operation, and returns the wallet details in the response.
+func (s *GRPCServer) CreateWallet(ctx context.Context, req *walletv1.CreateWalletRequest) (*walletv1.CreateWalletResponse, error) {
+	acc, err := s.svc.CreateWallet(ctx, caller(ctx).String(), req.GetCurrency())
+	if err != nil {
+		return nil, err
+	}
+	return &walletv1.CreateWalletResponse{Wallet: walletPB(acc)}, nil
 }
 
 // GetWallet handles the GetWallet gRPC request. It retrieves the wallet information for the specified wallet ID, validates the ID format, and returns the wallet details in the response. If the wallet is not found or if there are any errors during processing, it returns an appropriate error.
@@ -50,10 +64,15 @@ func (s *GRPCServer) GetWallet(ctx context.Context, req *walletv1.GetWalletReque
 	if err != nil {
 		return nil, err
 	}
-	acc, err := s.svc.Wallet(ctx, wid)
+	acc, err := s.svc.As(caller(ctx)).Wallet(ctx, wid)
 	if err != nil {
 		return nil, err
 	}
+	return &walletv1.GetWalletResponse{Wallet: walletPB(acc)}, nil
+}
+
+// walletPB converts an internal Account struct to the gRPC Wallet message defined in the walletv1 package.
+func walletPB(acc Account) *walletv1.Wallet {
 	w := &walletv1.Wallet{
 		Id:         acc.ID.String(),
 		Currency:   acc.Currency,
@@ -62,7 +81,7 @@ func (s *GRPCServer) GetWallet(ctx context.Context, req *walletv1.GetWalletReque
 	if acc.OwnerID != nil {
 		w.OwnerId = acc.OwnerID.String()
 	}
-	return &walletv1.GetWalletResponse{Wallet: w}, nil
+	return w
 }
 
 // GetBalance handles the GetBalance gRPC request. It retrieves the balance information for the specified wallet ID, validates the ID format, and returns the balance details in the response. If the wallet is not found or if there are any errors during processing, it returns an appropriate error.
@@ -71,7 +90,7 @@ func (s *GRPCServer) GetBalance(ctx context.Context, req *walletv1.GetBalanceReq
 	if err != nil {
 		return nil, err
 	}
-	b, err := s.svc.Balance(ctx, id)
+	b, err := s.svc.As(caller(ctx)).Balance(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -81,47 +100,91 @@ func (s *GRPCServer) GetBalance(ctx context.Context, req *walletv1.GetBalanceReq
 	}, nil
 }
 
-// Transfer handles the Transfer gRPC request. It processes a transfer of funds between two wallets, ensuring idempotency by using a unique transfer key. The method validates the request, performs the transfer operation, and returns the transaction details in the response. If the transfer has already been processed (idempotent replay), it indicates this in the response headers.
-func (s *GRPCServer) Transfer(ctx context.Context, req *walletv1.TransferRequest) (*walletv1.TransferResponse, error) {
-	key, err := transferKey(ctx, req)
+// Deposit handles the Deposit gRPC request. It deposits money from outside to one of the caller's wallets, ensuring that the operation is idempotent by using an idempotency key. The method validates the request, performs the deposit operation, and returns the transaction details in the response.
+func (s *GRPCServer) Deposit(ctx context.Context, req *walletv1.DepositRequest) (*walletv1.DepositResponse, error) {
+	id, err := parseID("wallet_id", req.GetWalletId())
 	if err != nil {
 		return nil, err
 	}
-	amount := Money{Amount: req.GetAmount().GetAmountMinor(), Currency: req.GetAmount().GetCurrency()}
-	stored, err := s.keys.Run(ctx, key, func(tx pgx.Tx) (idempotency.Response, error) {
-		tr, err := s.svc.WithTx(tx).Transfer(ctx, req.GetFromWalletId(), req.GetToWalletId(), amount)
+	amount := fromMoney(req.GetAmount())
+	resp := &walletv1.DepositResponse{}
+	err = s.once(ctx, req.GetIdempotencyKey(), req, resp, func(svc *Service) (proto.Message, error) {
+		tx, err := svc.Deposit(ctx, id, amount)
 		if err != nil {
-			return idempotency.Response{}, err
+			return nil, err
 		}
-		body, err := proto.Marshal(&walletv1.TransferResponse{
+		return &walletv1.DepositResponse{
+			TransactionId: tx.ID.String(),
+			WalletId:      id.String(),
+			Amount:        toMoney(amount),
+			CreateTime:    timestamppb.New(tx.CreatedAt),
+		}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+// Transfer handles the Transfer gRPC request. It transfers money from one wallet to another wallet with the same currency. The method ensures that the transfer operation is idempotent by using an idempotency key. It validates the request, performs the transfer operation, and returns the transaction details in the response.
+func (s *GRPCServer) Transfer(ctx context.Context, req *walletv1.TransferRequest) (*walletv1.TransferResponse, error) {
+	amount := fromMoney(req.GetAmount())
+	resp := &walletv1.TransferResponse{}
+	err := s.once(ctx, req.GetIdempotencyKey(), req, resp, func(svc *Service) (proto.Message, error) {
+		tr, err := svc.Transfer(ctx, req.GetFromWalletId(), req.GetToWalletId(), amount)
+		if err != nil {
+			return nil, err
+		}
+		return &walletv1.TransferResponse{
 			TransactionId: tr.TransactionID.String(),
 			FromWalletId:  tr.From.String(),
 			ToWalletId:    tr.To.String(),
 			Amount:        toMoney(tr.Amount),
 			CreateTime:    timestamppb.New(tr.CreatedAt),
-		})
-		return idempotency.Response{Status: int(codes.OK), Body: body}, err
+		}, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	if stored.Replayed {
-		grpc.SetHeader(ctx, metadata.Pairs("idempotent-replayed", "true"))
-	}
-	resp := &walletv1.TransferResponse{}
-	if err := proto.Unmarshal(stored.Body, resp); err != nil {
-		return nil, fmt.Errorf("decode stored response: %w", err)
-	}
 	return resp, nil
 }
 
-// transferKey generates an idempotency key for a transfer request. It retrieves the user ID from the context, validates the idempotency key provided in the request, and creates a fingerprint based on the request method, path, and body. The resulting idempotency key is used to ensure that repeated requests with the same key are treated as a single operation.
-func transferKey(ctx context.Context, req *walletv1.TransferRequest) (idempotency.Key, error) {
+// once is a helper method that ensures that a given operation is executed only once per idempotency key. It checks if the operation has already been performed for the given key and request, and if so, it returns the stored response. If not, it executes the provided function to perform the operation and stores the result for future requests with the same key.
+func (s *GRPCServer) once(
+	ctx context.Context, value string, req, out proto.Message,
+	do func(svc *Service) (proto.Message, error),
+) error {
+	key, err := requestKey(ctx, value, req)
+	if err != nil {
+		return err
+	}
+	stored, err := s.keys.Run(ctx, key, func(tx pgx.Tx) (idempotency.Response, error) {
+		resp, err := do(s.svc.As(caller(ctx)).WithTx(tx))
+		if err != nil {
+			return idempotency.Response{}, err
+		}
+		body, err := proto.Marshal(resp)
+		return idempotency.Response{Status: int(codes.OK), Body: body}, err
+	})
+	if err != nil {
+		return err
+	}
+	if stored.Replayed {
+		grpc.SetHeader(ctx, metadata.Pairs("idempotent-replayed", "true"))
+	}
+	if err := proto.Unmarshal(stored.Body, out); err != nil {
+		return fmt.Errorf("decode stored response: %w", err)
+	}
+	return nil
+}
+
+// requestKey generates an idempotency key for a gRPC request. It extracts the user ID from the context, validates the provided idempotency key value, and creates a deterministic fingerprint of the request. The function returns an idempotency.Key that uniquely identifies the request for idempotent operations.
+func requestKey(ctx context.Context, value string, req proto.Message) (idempotency.Key, error) {
 	user, ok := authn.UserID(ctx)
 	if !ok {
 		return idempotency.Key{}, authn.ErrMissingToken
 	}
-	if k := req.GetIdempotencyKey(); k == "" || len(k) > 255 {
+	if value == "" || len(value) > 255 {
 		var v apperr.ValidationError
 		v.Add("idempotency_key", "must be 1 to 255 characters")
 		return idempotency.Key{}, v.Err()
@@ -131,9 +194,10 @@ func transferKey(ctx context.Context, req *walletv1.TransferRequest) (idempotenc
 	if err != nil {
 		return idempotency.Key{}, err
 	}
-	fp, err := idempotency.Fingerprint("GRPC", walletv1.WalletService_Transfer_FullMethodName, body)
+	method, _ := grpc.Method(ctx)
+	fp, err := idempotency.Fingerprint("GRPC", method, body)
 	if err != nil {
 		return idempotency.Key{}, err
 	}
-	return idempotency.Key{Scope: user.String(), Value: req.GetIdempotencyKey(), Fingerprint: fp}, nil
+	return idempotency.Key{Scope: user.String(), Value: value, Fingerprint: fp}, nil
 }

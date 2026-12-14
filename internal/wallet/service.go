@@ -30,6 +30,7 @@ type Money struct {
 // Service provides wallet-related operations, like creating wallets, checking balances, and depositing funds.
 type Service struct {
 	store *Store
+	user  *uuid.UUID // Owner ID for the user, used for authorization checks.
 }
 
 func NewService(store *Store) *Service {
@@ -38,7 +39,12 @@ func NewService(store *Store) *Service {
 
 // WithTx returns a new Service instance that uses the provided database transaction.
 func (s *Service) WithTx(tx pgx.Tx) *Service {
-	return &Service{store: s.store.WithTx(tx)}
+	return &Service{store: s.store.WithTx(tx), user: s.user}
+}
+
+// As returns a new Service instance that operates on behalf of the specified user. This is useful for performing actions that require user context, such as creating wallets or transferring funds.
+func (s *Service) As(user uuid.UUID) *Service {
+	return &Service{store: s.store, user: &user}
 }
 
 // currencyCode is a regex that matches a valid ISO 4217 currency code(e.g. USD, EUR, JPY).
@@ -87,13 +93,19 @@ func (s *Service) CreateWallet(ctx context.Context, ownerID, currency string) (A
 // Wallet retrieves a wallet by its ID. If the account is not found or is not a wallet, it returns ErrWalletNotFound.
 func (s *Service) Wallet(ctx context.Context, id uuid.UUID) (Account, error) {
 	acc, err := s.store.Account(ctx, id)
-	if err != nil {
-		if errors.Is(err, ErrAccountNotFound) || (err == nil && acc.Kind != KindWallet) {
-			return Account{}, ErrWalletNotFound
-		}
-		return Account{}, err
+	if errors.Is(err, ErrAccountNotFound) || (err == nil && !s.sees(acc)) {
+		return Account{}, ErrWalletNotFound
 	}
-	return acc, nil
+	return acc, err
+}
+
+// sees checks if the service has visibility of the given account. It returns true if the account is a wallet and either the service has no user context or the account's owner matches the service's user.
+func (s *Service) sees(acc Account) bool {
+	if acc.Kind != KindWallet {
+		return false
+	}
+
+	return s.user == nil || (acc.OwnerID != nil && *acc.OwnerID == *s.user)
 }
 
 // Balance retrieves the balance of a wallet by its ID. If the wallet is not found, it returns an error.
@@ -161,7 +173,8 @@ func (s *Service) Transfer(ctx context.Context, fromID, toID string, amount Mone
 	if err != nil {
 		return Transfer{}, err
 	}
-	to, err := s.WalletField(ctx, &v, "to", toID)
+	// Money can go to anyone's wallet, so we don't use As or sees here. We just check that the wallet exists and is valid.
+	to, err := (&Service{store: s.store}).WalletField(ctx, &v, "to", toID)
 	if err != nil {
 		return Transfer{}, err
 	}
