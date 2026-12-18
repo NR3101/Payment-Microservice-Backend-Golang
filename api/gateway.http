@@ -28,7 +28,7 @@ Content-Type: application/json
 ### Deposit fifty dollars
 POST {{baseUrl}}/v1/wallets/{{walletId}}/deposits
 Authorization: Bearer {{token}}
-Idempotency-Key: {{$guid}}
+Idempotency-Key: "random-key-12341"
 Content-Type: application/json
 
 {"amount": 5000, "currency": "USD"}
@@ -59,7 +59,7 @@ Content-Type: application/json
 ### Pay Bob fifteen dollars
 POST {{baseUrl}}/v1/transfers
 Authorization: Bearer {{token}}
-Idempotency-Key: "random-key-123"
+Idempotency-Key: "random-key-123456"
 X-Request-ID: alice-pays-bob
 Content-Type: application/json
 

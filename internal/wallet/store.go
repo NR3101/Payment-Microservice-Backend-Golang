@@ -8,6 +8,7 @@ import (
 
 	"github.com/NR3101/payments/internal/platform/apperr"
 	"github.com/NR3101/payments/internal/wallet/walletdb"
+	"github.com/NR3101/payments/internal/wallet/walletevents"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -57,9 +58,18 @@ func (s *Store) WithTx(tx pgx.Tx) *Store {
 	}
 }
 
-// CreateAccount creates a new account in the database. It returns an error if the account already exists or if there is a database error.
+// CreateAccount creates a new account in the database. It checks for unique constraints and returns an error if the account already exists. If the account is of kind "wallet", it also enqueues a "WalletCreated" event.
 func (s *Store) CreateAccount(ctx context.Context, a NewAccount) (Account, error) {
-	acc, err := s.q.CreateAccount(ctx, a)
+	var acc Account
+	err := s.inTx(ctx, func(q *walletdb.Queries) error {
+		var err error
+		acc, err = q.CreateAccount(ctx, a)
+		if err != nil || acc.Kind != KindWallet {
+			return err
+		}
+
+		return enqueue(ctx, q, walletevents.WalletCreated, acc.ID, eventWallet(acc))
+	})
 	if isUniqueViolation(err) {
 		return Account{}, ErrAccountExists
 	}

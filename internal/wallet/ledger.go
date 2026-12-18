@@ -6,6 +6,7 @@ import (
 
 	"github.com/NR3101/payments/internal/platform/postgres"
 	"github.com/NR3101/payments/internal/wallet/walletdb"
+	"github.com/NR3101/payments/internal/wallet/walletevents"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -74,6 +75,34 @@ func (s *Store) PostTransaction(ctx context.Context, nt NewTransaction) (Transac
 		return Transaction{}, fmt.Errorf("failed to post transaction: %w", err)
 	}
 
+	return posted, nil
+}
+
+// Deposit deposits funds into a wallet from a settlement account. It retrieves the settlement account for the wallet's currency and creates a transaction that debits the settlement account and credits the wallet. If any part of the process fails, it returns an error.
+func (s *Store) Deposit(ctx context.Context, settlement, w Account, amount int64) (Transaction, error) {
+	var posted Transaction
+	err := s.inTx(ctx, func(q *walletdb.Queries) error {
+		var err error
+		posted, err = insertTransaction(ctx, q, NewTransaction{
+			Description: "deposit",
+			Postings: []Posting{
+				{AccountID: settlement.ID, Direction: Debit, Amount: amount, Currency: settlement.Currency},
+				{AccountID: w.ID, Direction: Credit, Amount: amount, Currency: w.Currency},
+			},
+		})
+		if err != nil {
+			return err
+		}
+		// Enqueue an event for the deposit completion. This event will be published to the outbox table and later sent using relay.
+		return enqueue(ctx, q, walletevents.DepositCompleted, w.ID, walletevents.Deposit{
+			TransactionID: posted.ID,
+			Wallet:        eventWallet(w),
+			Amount:        amount,
+		})
+	})
+	if err != nil {
+		return Transaction{}, fmt.Errorf("deposit: %w", err)
+	}
 	return posted, nil
 }
 

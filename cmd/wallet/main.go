@@ -20,9 +20,13 @@ import (
 	"github.com/NR3101/payments/internal/platform/httpx"
 	"github.com/NR3101/payments/internal/platform/idempotency"
 	"github.com/NR3101/payments/internal/platform/logging"
+	"github.com/NR3101/payments/internal/platform/natsx"
+	"github.com/NR3101/payments/internal/platform/outbox"
 	"github.com/NR3101/payments/internal/platform/postgres"
 	"github.com/NR3101/payments/internal/platform/redis"
 	"github.com/NR3101/payments/internal/wallet"
+	"github.com/NR3101/payments/internal/wallet/walletevents"
+	"github.com/nats-io/nats.go/jetstream"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/reflection"
@@ -65,6 +69,23 @@ func main() {
 		logger.Warn("redis unreachable, idempotency keys uses database", "err", err)
 	} else {
 		logger.Info("connected to redis")
+	}
+
+	// NATS and JetStream setup:
+	nc, err := natsx.Connect(cfg.NATSURL, "wallet", logger)
+	if err != nil {
+		logger.Error("failed to connect to NATS", "err", err)
+		os.Exit(1)
+	}
+	logger.Info("connected to NATS", "url", nc.ConnectedUrl())
+	js, err := jetstream.New(nc)
+	if err != nil {
+		logger.Error("failed to create JetStream", "err", err)
+		os.Exit(1)
+	}
+	if err := natsx.EnsureStream(context.Background(), js, walletevents.StreamConfig(cfg.NATSReplicas)); err != nil {
+		logger.Error("failed to create stream", "err", err)
+		os.Exit(1)
 	}
 
 	// Read the public key from the specified file for verifying JWT tokens.
@@ -131,6 +152,13 @@ func main() {
 	// Start the idempotency key cleanup in a separate goroutine. This routine will periodically delete expired idempotency keys from the database to prevent the accumulation of stale keys.
 	go keys.Cleanup(ctx, time.Hour)
 
+	// Outbox relay publishes our events to NATS. It has a context of it own so it keeps publishing while the servers drain and stops after them.
+	relayCtx, stopRelay := context.WithCancel(context.Background())
+	var relay sync.WaitGroup
+	relay.Go(func() {
+		outbox.NewRelay(pool, js, logger).Run(relayCtx)
+	})
+
 	go func() {
 		logger.Info("wallet service listening", "addr", srv.Addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -172,8 +200,14 @@ func main() {
 	wg.Wait()
 	logger.Info("all servers stopped gracefully")
 
-	// Close the database and Redis connection pools at the last step to ensure all database operations are completed before shutting down the service.
+	// Stop the outbox relay after the servers have stopped. A batch that was in the middle of being published rolls back and goes out on next start: at-least-once delivery is guaranteed.
+	stopRelay()
+	relay.Wait()
+	logger.Info("outbox relay stopped gracefully")
+
+	// Close all the connections at last so requests that are still being processed can finish before the connections are closed.
+	nc.Close()
 	pool.Close()
 	rdb.Close()
-	logger.Info("database and redis connection pool closed")
+	logger.Info("NATS, database pool and redis client closed")
 }
