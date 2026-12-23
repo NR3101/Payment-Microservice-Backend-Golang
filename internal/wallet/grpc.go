@@ -201,3 +201,73 @@ func requestKey(ctx context.Context, value string, req proto.Message) (idempoten
 	}
 	return idempotency.Key{Scope: user.String(), Value: value, Fingerprint: fp}, nil
 }
+
+// HoldServer serves the HoldService gRPC service. It trusts the caller to provide which user it acts for.
+type HoldServer struct {
+	walletv1.UnimplementedHoldServiceServer
+	svc *Service
+}
+
+func NewHoldServer(svc *Service) *HoldServer {
+	return &HoldServer{svc: svc}
+}
+
+// Hold sets the money aside from the owner's wallet.
+func (s *HoldServer) Hold(ctx context.Context, req *walletv1.HoldRequest) (*walletv1.HoldResponse, error) {
+	id, err := parseID("hold_id", req.GetHoldId())
+	if err != nil {
+		return nil, err
+	}
+	owner, err := parseID("owner_id", req.GetOwnerId())
+	if err != nil {
+		return nil, err
+	}
+	wid, err := parseID("wallet_id", req.GetWalletId())
+	if err != nil {
+		return nil, err
+	}
+	h, err := s.svc.As(owner).Hold(ctx, id, wid, fromMoney(req.GetAmount()))
+	if err != nil {
+		return nil, err
+	}
+	return &walletv1.HoldResponse{Hold: holdPB(h)}, nil
+}
+
+// Capture pays the held money to the intended recipient.No need for user context here as anyone can send the money to the recipient.
+func (s *HoldServer) Capture(ctx context.Context, req *walletv1.CaptureRequest) (*walletv1.CaptureResponse, error) {
+	id, err := parseID("hold_id", req.GetHoldId())
+	if err != nil {
+		return nil, err
+	}
+	to, err := parseID("to_wallet_id", req.GetToWalletId())
+	if err != nil {
+		return nil, err
+	}
+	h, err := s.svc.Capture(ctx, id, to)
+	if err != nil {
+		return nil, err
+	}
+	return &walletv1.CaptureResponse{Hold: holdPB(h)}, nil
+}
+
+// Release returns the held money back to the wallet it came from.
+func (s *HoldServer) Release(ctx context.Context, req *walletv1.ReleaseRequest) (*walletv1.ReleaseResponse, error) {
+	id, err := parseID("hold_id", req.GetHoldId())
+	if err != nil {
+		return nil, err
+	}
+	h, err := s.svc.Release(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return &walletv1.ReleaseResponse{Hold: holdPB(h)}, nil
+}
+
+func holdPB(h Hold) *walletv1.Hold {
+	return &walletv1.Hold{
+		Id:       h.ID.String(),
+		WalletId: h.WalletID.String(),
+		Amount:   toMoney(Money{Amount: h.Amount, Currency: h.Currency}),
+		Status:   string(h.Status),
+	}
+}

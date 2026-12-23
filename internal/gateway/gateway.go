@@ -16,6 +16,7 @@ import (
 // Config holds the configuration for the gateway service.
 type Config struct {
 	AuthURL   *url.URL             // URL of the auth service over HTTP
+	Transfers *url.URL             // URL of the transfer service over HTTP
 	Wallet    *walletclient.Client // Client for the wallet service over gRPC
 	Verifier  *authn.Verifier
 	Redis     *redis.Client // Redis client for caching and rate limiting
@@ -27,8 +28,9 @@ type Config struct {
 
 // How long each service gets to answer
 const (
-	authTimeout   = 5 * time.Second
-	walletTimeout = 3 * time.Second
+	authTimeout     = 5 * time.Second
+	walletTimeout   = 3 * time.Second
+	transferTimeout = 3 * time.Second
 )
 
 // New returns a new HTTP handler for the gateway service.
@@ -63,7 +65,11 @@ func New(cfg Config) http.Handler {
 	mux.Handle("GET /v1/wallets/{id}", private(walletTimeout, rpc(wallet.get)))
 	mux.Handle("GET /v1/wallets/{id}/balance", private(walletTimeout, rpc(wallet.balance)))
 	mux.Handle("POST /v1/wallets/{id}/deposits", private(walletTimeout, rpc(wallet.deposit)))
-	mux.Handle("POST /v1/transfers", private(walletTimeout, rpc(wallet.transfer)))
+
+	// Transfers are sagas now: so the transfer service runs them
+	transfers := newProxy(cfg.Transfers)
+	mux.Handle("POST /v1/transfers", private(transferTimeout, transfers))
+	mux.Handle("GET /v1/transfers/{id}", private(transferTimeout, transfers))
 	mux.HandleFunc("/", httpx.NotFound)
 
 	// Chain the middleware and return the final handler

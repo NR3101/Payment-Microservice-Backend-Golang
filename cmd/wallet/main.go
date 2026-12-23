@@ -123,10 +123,14 @@ func main() {
 	// Catch-all handler for unmatched routes
 	mux.HandleFunc("/", httpx.NotFound)
 
-	// gRPC server setup: Every RPC needs an access token except for the health check service, which is public.
-	public := healthpb.Health_ServiceDesc.ServiceName
-	grpcSrv := grpcx.NewServer(logger, verifier.UnaryInterceptor(public))
+	// gRPC server setup: Every RPC needs an access token except for the health check service and holds: sagas call those for users who may be long gone and don't have a valid token anymore.Gateway never routes to them.
+	noToken := []string{
+		healthpb.Health_ServiceDesc.ServiceName,
+		walletv1.HoldService_ServiceDesc.ServiceName,
+	}
+	grpcSrv := grpcx.NewServer(logger, verifier.UnaryInterceptor(noToken...))
 	walletv1.RegisterWalletServiceServer(grpcSrv, wallet.NewGRPCServer(svc, keys))
+	walletv1.RegisterHoldServiceServer(grpcSrv, wallet.NewHoldServer(svc))
 	healthSrv := health.NewServer()
 	healthpb.RegisterHealthServer(grpcSrv, healthSrv)
 
