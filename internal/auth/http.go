@@ -53,6 +53,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("POST /v1/auth/refresh", httpx.HandlerFunc(h.refresh))
 	mux.Handle("POST /v1/auth/logout", httpx.HandlerFunc(h.logout))
 	mux.Handle("GET /v1/auth/me", h.verifier.Require(httpx.HandlerFunc(h.me)))
+	// Internal route for retrieving user information by ID. This route is intended for internal use by other services and is not exposed to external clients.
+	mux.Handle("GET /internal/users/{id}", httpx.HandlerFunc(h.user))
 }
 
 // registerUser handles the user registration request. It decodes the incoming JSON request containing user credentials, calls the authentication service to register the user, and responds with the created user's information in JSON format.
@@ -113,6 +115,20 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) error {
 // me retrieves the information of the currently authenticated user. It extracts the user ID from the request context, calls the authentication service to fetch the user's information, and responds with the user's information in JSON format.
 func (h *Handler) me(w http.ResponseWriter, r *http.Request) error {
 	id, _ := authn.UserID(r.Context())
+	u, err := h.svc.User(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	httpx.WriteJSON(w, r, http.StatusOK, toUserResponse(u))
+	return nil
+}
+
+// user retrieves the information of a user by their ID. It is used by our internal services only(like notification service).
+func (h *Handler) user(w http.ResponseWriter, r *http.Request) error {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		return ErrUserNotFound
+	}
 	u, err := h.svc.User(r.Context(), id)
 	if err != nil {
 		return err
